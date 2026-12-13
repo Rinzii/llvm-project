@@ -824,15 +824,19 @@ bool Parser::hasLambdaLikeContinuation() {
   }
 }
 
-Parser::TPResult Parser::TryParsePtrOperatorSeq() {
+Parser::TPResult Parser::TryParsePtrOperatorSeq(bool *InvalidAsExpression) {
   while (true) {
     if (TryAnnotateOptionalCXXScopeToken(true))
       return TPResult::Error;
 
     if (Tok.isOneOf(tok::star, tok::amp, tok::caret, tok::ampamp) ||
         (Tok.is(tok::annot_cxxscope) && NextToken().is(tok::star))) {
+      if (InvalidAsExpression && Tok.is(tok::annot_cxxscope))
+        *InvalidAsExpression = true;
+
       // ptr-operator
       ConsumeAnyToken();
+      SourceLocation AfterOperator = Tok.getLocation();
 
       // Skip attributes.
       if (!TrySkipAttributes())
@@ -843,6 +847,10 @@ Parser::TPResult Parser::TryParsePtrOperatorSeq() {
                          tok::kw__Nullable_result, tok::kw__Null_unspecified,
                          tok::kw__Atomic))
         ConsumeToken();
+
+      if (InvalidAsExpression &&
+          (Tok.is(tok::r_paren) || Tok.getLocation() != AfterOperator))
+        *InvalidAsExpression = true;
     } else {
       return TPResult::True;
     }
@@ -935,11 +943,12 @@ Parser::TPResult Parser::TryParseOperatorId() {
 Parser::TPResult Parser::TryParseDeclarator(bool mayBeAbstract,
                                             bool mayHaveIdentifier,
                                             bool mayHaveDirectInit,
-                                            bool mayHaveTrailingReturnType) {
+                                            bool mayHaveTrailingReturnType,
+                                            bool *InvalidAsExpression) {
   // declarator:
   //   direct-declarator
   //   ptr-operator declarator
-  if (TryParsePtrOperatorSeq() == TPResult::Error)
+  if (TryParsePtrOperatorSeq(InvalidAsExpression) == TPResult::Error)
     return TPResult::Error;
 
   // direct-declarator:
@@ -977,7 +986,8 @@ Parser::TPResult Parser::TryParseDeclarator(bool mayBeAbstract,
              ImplicitTypenameContext::No))) { // 'int(int)' is a function.
       // '(' parameter-declaration-clause ')' cv-qualifier-seq[opt]
       //        exception-specification[opt]
-      TPResult TPR = TryParseFunctionDeclarator(mayHaveTrailingReturnType);
+      TPResult TPR = TryParseFunctionDeclarator(mayHaveTrailingReturnType,
+                                                InvalidAsExpression);
       if (TPR != TPResult::Ambiguous)
         return TPR;
     } else {
@@ -988,7 +998,8 @@ Parser::TPResult Parser::TryParseDeclarator(bool mayBeAbstract,
                       tok::kw___stdcall, tok::kw___fastcall, tok::kw___thiscall,
                       tok::kw___regcall, tok::kw___vectorcall))
         return TPResult::True; // attributes indicate declaration
-      TPResult TPR = TryParseDeclarator(mayBeAbstract, mayHaveIdentifier);
+      TPResult TPR = TryParseDeclarator(mayBeAbstract, mayHaveIdentifier, false,
+                                        false, InvalidAsExpression);
       if (TPR != TPResult::Ambiguous)
         return TPR;
       if (Tok.isNot(tok::r_paren))
@@ -1016,7 +1027,8 @@ Parser::TPResult Parser::TryParseDeclarator(bool mayBeAbstract,
       // direct-declarator '(' parameter-declaration-clause ')'
       //        cv-qualifier-seq[opt] exception-specification[opt]
       ConsumeParen();
-      TPR = TryParseFunctionDeclarator(mayHaveTrailingReturnType);
+      TPR = TryParseFunctionDeclarator(mayHaveTrailingReturnType,
+                                       InvalidAsExpression);
     } else if (Tok.is(tok::l_square)) {
       // direct-declarator '[' constant-expression[opt] ']'
       // direct-abstract-declarator[opt] '[' constant-expression[opt] ']'
@@ -1788,7 +1800,8 @@ bool Parser::isCXXFunctionDeclarator(
       const Token &Next = NextToken();
       if (Next.isOneOf(tok::amp, tok::ampamp, tok::kw_const, tok::kw_volatile,
                        tok::kw_throw, tok::kw_noexcept, tok::l_square,
-                       tok::l_brace, tok::kw_try, tok::equal, tok::arrow) ||
+                       tok::l_brace, tok::kw_try, tok::equal, tok::arrow,
+                       tok::kw_requires) ||
           isCXX11VirtSpecifier(Next))
         // The next token cannot appear after a constructor-style initializer,
         // and can appear next in a function definition. This must be a function
@@ -1813,6 +1826,8 @@ Parser::TPResult Parser::TryParseParameterDeclarationClause(
 
   if (Tok.is(tok::r_paren))
     return TPResult::Ambiguous;
+
+  bool InvalidAsExpression = false;
 
   //   parameter-declaration-list[opt] '...'[opt]
   //   parameter-declaration-list ',' '...'
@@ -1882,7 +1897,8 @@ Parser::TPResult Parser::TryParseParameterDeclarationClause(
         /*mayBeAbstract=*/true,
         /*mayHaveIdentifier=*/true,
         /*mayHaveDirectInit=*/false,
-        /*mayHaveTrailingReturnType=*/DeclarationSpecifierIsAuto);
+        /*mayHaveTrailingReturnType=*/DeclarationSpecifierIsAuto,
+        &InvalidAsExpression);
     if (TPR != TPResult::Ambiguous)
       return TPR;
 
@@ -1910,6 +1926,15 @@ Parser::TPResult Parser::TryParseParameterDeclarationClause(
     }
 
     if (Tok.is(tok::ellipsis)) {
+      if (getLangOpts().CPlusPlus29 && !InvalidAsExpression) {
+        if (!InvalidAsDeclaration)
+          return TPResult::False;
+
+        *InvalidAsDeclaration = true;
+        ConsumeToken();
+        break;
+      }
+
       ConsumeToken();
       if (Tok.is(tok::r_paren))
         return TPResult::True; // '...)' is a sign of a function declarator.
@@ -1925,7 +1950,8 @@ Parser::TPResult Parser::TryParseParameterDeclarationClause(
 }
 
 Parser::TPResult
-Parser::TryParseFunctionDeclarator(bool MayHaveTrailingReturnType) {
+Parser::TryParseFunctionDeclarator(bool MayHaveTrailingReturnType,
+                                   bool *InvalidAsExpression) {
   // The '(' is already parsed.
 
   TPResult TPR = TryParseParameterDeclarationClause();
@@ -1938,6 +1964,8 @@ Parser::TryParseFunctionDeclarator(bool MayHaveTrailingReturnType) {
   // Parse through the parens.
   if (!SkipUntil(tok::r_paren, StopAtSemi))
     return TPResult::Error;
+
+  SourceLocation AfterParams = Tok.getLocation();
 
   // cv-qualifier-seq
   while (Tok.isOneOf(tok::kw_const, tok::kw_volatile, tok::kw___unaligned,
@@ -1973,6 +2001,10 @@ Parser::TryParseFunctionDeclarator(bool MayHaveTrailingReturnType) {
   // attribute-specifier-seq
   if (!TrySkipAttributes())
     return TPResult::Ambiguous;
+
+  if (InvalidAsExpression &&
+      (TPR == TPResult::True || Tok.getLocation() != AfterParams))
+    *InvalidAsExpression = true;
 
   // trailing-return-type
   if (Tok.is(tok::arrow) && MayHaveTrailingReturnType) {

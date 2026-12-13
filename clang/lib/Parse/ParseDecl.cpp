@@ -6850,7 +6850,8 @@ void Parser::ParseDirectDeclarator(Declarator &D) {
         !((D.getContext() == DeclaratorContext::Prototype ||
            D.getContext() == DeclaratorContext::LambdaExprParameter ||
            D.getContext() == DeclaratorContext::BlockLiteral) &&
-          NextToken().is(tok::r_paren) && !D.hasGroupingParens() &&
+          !getLangOpts().CPlusPlus29 && NextToken().is(tok::r_paren) &&
+          !D.hasGroupingParens() &&
           !Actions.containsUnexpandedParameterPacks(D) &&
           D.getDeclSpec().getTypeSpecType() != TST_auto)) {
       SourceLocation EllipsisLoc = ConsumeToken();
@@ -7821,6 +7822,7 @@ void Parser::ParseParameterDeclarationClause(
 
     // Remember this parsed parameter in ParamInfo.
     const IdentifierInfo *ParmII = ParmDeclarator.getIdentifier();
+    bool CanInsertComma = false;
 
     // DefArgToks is used when the parsing of default arguments needs
     // to be delayed.
@@ -7884,6 +7886,7 @@ void Parser::ParseParameterDeclarationClause(
       // Inform the actions module about the parameter declarator, so it gets
       // added to the current scope.
       Scope *TemplateScope = getCurScope()->getTemplateParamParent();
+      SourceLocation PackEllipsis = ParmDeclarator.getEllipsisLoc();
       Decl *Param =
           Actions.ActOnParamDeclarator(getCurScope(), ParmDeclarator, ThisLoc);
 
@@ -7963,25 +7966,41 @@ void Parser::ParseParameterDeclarationClause(
         }
       }
 
+      if (PackEllipsis.isValid() && !ParmDeclarator.hasEllipsis()) {
+        if (getLangOpts().CPlusPlus29 && ParmDeclarator.isPrototypeContext() &&
+            PackEllipsis == PrevTokLocation && Tok.is(tok::r_paren) &&
+            !cast<ParmVarDecl>(Param)->getType()->isVoidType())
+          EllipsisLoc = PackEllipsis;
+      } else if (Tok.is(tok::ellipsis)) {
+        CanInsertComma = !cast<ParmVarDecl>(Param)->getType()->isVoidType();
+      }
+
       ParamInfo.push_back(DeclaratorChunk::ParamInfo(ParmII,
                                           ParmDeclarator.getIdentifierLoc(),
                                           Param, std::move(DefArgToks)));
     }
 
     if (TryConsumeToken(tok::ellipsis, EllipsisLoc)) {
-      if (getLangOpts().CPlusPlus26) {
+      if (DeclaratorCtx == DeclaratorContext::RequiresExpr)
+        break;
+
+      FixItHint InsertComma;
+      if (CanInsertComma && EllipsisLoc.isFileID() && Tok.is(tok::r_paren))
+        InsertComma = FixItHint::CreateInsertion(EllipsisLoc, ", ");
+
+      if (getLangOpts().CPlusPlus26 && !getLangOpts().CPlusPlus29) {
         // C++26 [dcl.dcl.fct]p3:
         //   A parameter-declaration-clause of the form
         //   parameter-list '...' is deprecated.
         Diag(EllipsisLoc, diag::warn_deprecated_missing_comma_before_ellipsis)
-            << FixItHint::CreateInsertion(EllipsisLoc, ", ");
+            << InsertComma;
       }
 
-      if (!getLangOpts().CPlusPlus) {
+      if (!getLangOpts().CPlusPlus || getLangOpts().CPlusPlus29) {
         // We have ellipsis without a preceding ',', which is ill-formed
         // in C. Complain and provide the fix.
         Diag(EllipsisLoc, diag::err_missing_comma_before_ellipsis)
-            << FixItHint::CreateInsertion(EllipsisLoc, ", ");
+            << getLangOpts().CPlusPlus << InsertComma;
       } else if (ParmDeclarator.getEllipsisLoc().isValid() ||
                  Actions.containsUnexpandedParameterPacks(ParmDeclarator)) {
         // It looks like this was supposed to be a parameter pack. Warn and
@@ -8000,7 +8019,7 @@ void Parser::ParseParameterDeclarationClause(
             << !ParmDeclarator.hasName();
         }
         Diag(EllipsisLoc, diag::note_misplaced_ellipsis_vararg_add_comma)
-          << FixItHint::CreateInsertion(EllipsisLoc, ", ");
+            << InsertComma;
       }
 
       // We can't have any more parameters after an ellipsis.

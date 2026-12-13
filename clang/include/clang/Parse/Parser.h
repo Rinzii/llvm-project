@@ -8959,7 +8959,7 @@ private:
   ///         '<' identifier-list '>'
   TPResult TryParseProtocolQualifiers();
 
-  TPResult TryParsePtrOperatorSeq();
+  TPResult TryParsePtrOperatorSeq(bool *InvalidAsExpression = nullptr);
 
   /// \verbatim
   ///         operator-function-id:
@@ -9071,7 +9071,8 @@ private:
   ///
   TPResult TryParseDeclarator(bool mayBeAbstract, bool mayHaveIdentifier = true,
                               bool mayHaveDirectInit = false,
-                              bool mayHaveTrailingReturnType = false);
+                              bool mayHaveTrailingReturnType = false,
+                              bool *InvalidAsExpression = nullptr);
 
   /// \verbatim
   /// parameter-declaration-clause:
@@ -9110,7 +9111,8 @@ private:
   ///   'throw' '(' type-id-list[opt] ')'
   /// \endverbatim
   ///
-  TPResult TryParseFunctionDeclarator(bool MayHaveTrailingReturnType = false);
+  TPResult TryParseFunctionDeclarator(bool MayHaveTrailingReturnType = false,
+                                      bool *InvalidAsExpression = nullptr);
 
   // When parsing an identifier after an arrow it may be a member expression,
   // in which case we should not annotate it as an independant expression

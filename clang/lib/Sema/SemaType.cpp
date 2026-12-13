@@ -5868,9 +5868,20 @@ static TypeSourceInfo *GetFullTypeForDeclarator(TypeProcessingState &state,
       // type is a pack expansion.
       if (!T->containsUnexpandedParameterPack() &&
           (!LangOpts.CPlusPlus20 || !T->getContainedAutoType())) {
+        FixItHint InsertComma;
+        if (LangOpts.CPlusPlus29 && D.getEllipsisLoc().isFileID() &&
+            D.isPrototypeContext() && !D.hasName() && !T->isVoidType() &&
+            llvm::none_of(
+                D.type_objects(),
+                [](const DeclaratorChunk &Chunk) { return Chunk.isParen(); }) &&
+            S.getRangeForNextToken(D.getEllipsisLoc(), false, false,
+                                   tok::r_paren)
+                .isValid())
+          InsertComma = FixItHint::CreateInsertion(D.getEllipsisLoc(), ", ");
+
         S.Diag(D.getEllipsisLoc(),
-             diag::err_function_parameter_pack_without_parameter_packs)
-          << T <<  D.getSourceRange();
+               diag::err_function_parameter_pack_without_parameter_packs)
+            << T << D.getSourceRange() << InsertComma;
         D.setEllipsisLoc(SourceLocation());
       } else {
         T = Context.getPackExpansionType(T, std::nullopt,

@@ -1,0 +1,169 @@
+RUN: split-file %s %t
+RUN: %clang_cc1 -std=c++2d -pedantic-errors -Werror -fsyntax-only %t/valid.cpp
+RUN: %clang_cc1 -std=c++23 -Werror -Wno-ambiguous-ellipsis -fsyntax-only %t/varargs.cpp
+RUN: %clang_cc1 -std=c++26 -Wno-ambiguous-ellipsis -fsyntax-only %t/varargs.cpp 2>&1 \
+RUN:   | FileCheck %s --check-prefix=CXX26
+RUN: not %clang_cc1 -std=c++2d -fsyntax-only -fdiagnostics-parseable-fixits %t/varargs.cpp 2>&1 \
+RUN:   | FileCheck %s --implicit-check-not=warning: --implicit-check-not=error:
+RUN: not %clang_cc1 -std=gnu++2d -w -fsyntax-only %t/varargs.cpp 2>&1 \
+RUN:   | FileCheck %s --check-prefix=GNU
+RUN: not %clang_cc1 -std=c++2d -fixit %t/varargs.cpp
+RUN: %clang_cc1 -std=c++26 -Werror -pedantic-errors -fsyntax-only %t/varargs.cpp
+RUN: %clang_cc1 -std=c++2d -Werror -pedantic-errors -fsyntax-only %t/varargs.cpp
+RUN: not %clang_cc1 -std=c++2d -fsyntax-only -fdiagnostics-parseable-fixits %t/packs.cpp 2>&1 \
+RUN:   | FileCheck %s --check-prefix=PACK --implicit-check-not=fix-it:
+RUN: %clang_cc1 -std=c++26 -fsyntax-only -fdiagnostics-parseable-fixits %t/macros.cpp 2>&1 \
+RUN:   | FileCheck %s --check-prefix=MACRO26 --implicit-check-not=fix-it:
+RUN: not %clang_cc1 -std=c++2d -fsyntax-only -fdiagnostics-parseable-fixits %t/macros.cpp 2>&1 \
+RUN:   | FileCheck %s --check-prefix=MACRO --implicit-check-not=fix-it:
+
+CXX26-COUNT-18: warning: declaration of a variadic function without a comma before '...' is deprecated
+GNU: 18 errors generated.
+PACK-COUNT-5: error: type {{.*}} of function parameter pack does not contain any unexpanded parameter packs
+PACK-NOT: requires a comma
+PACK: error: varargs not allowed in requires expression
+PACK: error: C++29 requires a comma
+PACK: error: 'void' must be the first and only parameter
+PACK: error: C++29 requires a comma
+PACK: error: expected ')'
+PACK: error: type 'int' of function parameter pack
+PACK: error: C++29 requires a comma
+MACRO26-COUNT-4: warning: declaration of a variadic function without a comma
+MACRO-COUNT-2: error: type 'int' of function parameter pack
+MACRO-COUNT-2: error: C++29 requires a comma
+MACRO: 4 errors generated.
+
+CHECK: varargs.cpp:1:17: error: type 'int' of function parameter pack does not contain any unexpanded parameter packs
+CHECK: fix-it:{{.*}}:{1:17-1:17}:", "
+CHECK: varargs.cpp:2:17: error: C++29 requires a comma prior to the ellipsis in a variadic function type
+CHECK: fix-it:{{.*}}:{2:17-2:17}:", "
+CHECK: varargs.cpp:3:25: error: C++29 requires a comma
+CHECK: fix-it:{{.*}}:{3:25-3:25}:", "
+CHECK: varargs.cpp:4:38: error: C++29 requires a comma
+CHECK: fix-it:{{.*}}:{4:38-4:38}:", "
+CHECK-COUNT-2: error: type 'int' of function parameter pack
+CHECK-COUNT-12: error: C++29 requires a comma
+
+#--- varargs.cpp
+void unnamed(int...);
+void named(int x...);
+void abbreviated(auto......);
+template<class... Ts> void pack(Ts......);
+using F = void(int...);
+auto lambda = [](int...) {};
+void callback(void (*)()...);
+struct S {
+  void member(int = {}...);
+};
+template<class T> void callback(void (*)(int)...);
+template<class T> void named_callback(void (*fn)(int)...);
+void function(int(int)...);
+void combined(int (*)(int), int(n)...);
+void safe_callback(void (*fn)() noexcept...);
+void cv_callback(void (*const fn)()...);
+struct X {};
+void member_callback(void (X::*fn)()...);
+void defined(int (*fn)()...) {}
+void conditional(int (x)...) noexcept;
+template<class T> void constrained(T (x)...) requires true;
+
+static_assert(__is_same(decltype(unnamed), void(int, ...)));
+static_assert(__is_same(decltype(named), void(int, ...)));
+static_assert(__is_same(F, void(int, ...)));
+static_assert(__is_same(decltype(+lambda), void (*)(int, ...)));
+
+#--- packs.cpp
+void named_pack(int... values);
+void not_last(int..., int);
+void parenthesized(int (*...)(int));
+void no_value(void...);
+template<class T> concept Unsupported = requires (int...) { sizeof(T); };
+template<class T> concept Named = requires (T x...) { sizeof(x); };
+void no_value_named(void x...);
+void not_last_named(int x..., int);
+void invalid_pack(int......);
+
+#--- macros.cpp
+#define ID(x) x
+#define NEST(x) ID(x)
+#define ELL ...
+void unnamed(ID(int...));
+void nested(NEST(int...));
+void named(ID(int x...));
+void expanded(ID(int x ELL));
+static_assert(__is_same(decltype(nested), void(int, ...)));
+static_assert(__is_same(decltype(expanded), void(int, ...)));
+
+#--- valid.cpp
+void only_varargs(...);
+void after_parameter(int, ...);
+void abbreviated(auto...);
+void mixed(auto..., ...);
+template<class... Ts> void pack(Ts...);
+template<class... Ts> void both(Ts..., ...);
+
+static_assert(__is_same(decltype(only_varargs), void(...)));
+static_assert(__is_same(decltype(after_parameter), void(int, ...)));
+static_assert(__is_same(decltype(abbreviated<int>), void(int)));
+static_assert(__is_same(decltype(mixed<int>), void(int, ...)));
+static_assert(__is_same(decltype(pack<>), void()));
+static_assert(__is_same(decltype(pack<int, double>), void(int, double)));
+static_assert(__is_same(decltype(both<int>), void(int, ...)));
+
+template<class...> struct Types {};
+struct Pair {
+  int first;
+  double second;
+};
+
+template<class T> void inspect(T x) {
+  auto [...v] = x;
+  using R = Types<decltype(v)(decltype(v)...)...>;
+  using Named = Types<decltype(v)(decltype(v)... args)...>;
+  using Comma = Types<decltype(v)(decltype(v), ...)...>;
+  static_assert(__is_same(R, Types<int(int, double), double(int, double)>));
+  static_assert(__is_same(R, Named));
+  static_assert(__is_same(Comma, Types<int(int, ...), double(double, ...)>));
+}
+template void inspect(Pair);
+
+template<class... Ts> constexpr double sum(Ts... args) {
+  Pair p(int(args)...);
+  return p.first + p.second;
+}
+static_assert(sum(1, 2) == 3);
+
+template<class... Ts> constexpr double sum_pointers(Ts *...args) {
+  Pair p(int(*args)...);
+  return p.first + p.second;
+}
+constexpr int one = 1, two = 2;
+static_assert(sum_pointers(&one, &two) == 3);
+
+using Function = int (*)();
+constexpr int get_one() { return 1; }
+template<class... Ts> constexpr double sum_calls(Ts... args) {
+  Pair p(Function(*args)()...);
+  return p.first + p.second;
+}
+static_assert(sum_calls(&get_one, &get_one) == 2);
+
+struct Sum {
+  constexpr int operator()(int a, int b) const { return a + b; }
+};
+template<class... Ts> constexpr int sum_nested(Ts... args) {
+  int total(Sum()(int(args)...));
+  return total;
+}
+static_assert(sum_nested(1, 2) == 3);
+
+template<int... N> constexpr Pair values(int(N)...);
+static_assert(values<1, 2>.second == 2);
+template<class... Ts> constexpr Pair objects(Ts()...);
+static_assert(objects<int, double>.second == 0);
+
+template<int, class...> constexpr int value = 0;
+template<class... Ts> struct Defaults {
+  void f(int n = value<1, Ts(*)(int)...>, int y = 1);
+};
+template struct Defaults<int, double>;
