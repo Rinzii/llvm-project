@@ -6533,12 +6533,26 @@ void Parser::ParseTypeQualifierListOpt(
   }
 }
 
+static bool canOmitVariadicComma(const Declarator &D, const LangOptions &Lang) {
+  return Lang.CPlusPlus && !Lang.CPlusPlus29 && !D.hasGroupingParens() &&
+         (D.getContext() == DeclaratorContext::Prototype ||
+          D.getContext() == DeclaratorContext::LambdaExprParameter ||
+          D.getContext() == DeclaratorContext::BlockLiteral);
+}
+
 void Parser::ParseDeclarator(Declarator &D) {
   /// This implements the 'declarator' production in the C grammar, then checks
   /// for well-formedness and issues diagnostics.
   Actions.runWithSufficientStackSpace(D.getBeginLoc(), [&] {
     ParseDeclaratorInternal(D, &Parser::ParseDirectDeclarator);
   });
+
+  if (Tok.is(tok::ellipsis) && canOmitVariadicComma(D, getLangOpts()) &&
+      !D.hasEllipsis() && D.getIdentifierLoc() == Tok.getLocation() &&
+      Actions.containsUnexpandedParameterPacks(D)) {
+    D.setEllipsisLoc(ConsumeToken());
+    D.SetIdentifier(nullptr, Tok.getLocation());
+  }
 }
 
 static bool isPtrOperatorToken(tok::TokenKind Kind, const LangOptions &Lang,
@@ -6847,12 +6861,7 @@ void Parser::ParseDirectDeclarator(Declarator &D) {
     //   been expanded or contains auto; otherwise, it is parsed as part of the
     //   parameter-declaration-clause.
     if (Tok.is(tok::ellipsis) && D.getCXXScopeSpec().isEmpty() &&
-        !((D.getContext() == DeclaratorContext::Prototype ||
-           D.getContext() == DeclaratorContext::LambdaExprParameter ||
-           D.getContext() == DeclaratorContext::BlockLiteral) &&
-          !getLangOpts().CPlusPlus29 && NextToken().is(tok::r_paren) &&
-          !D.hasGroupingParens() &&
-          !Actions.containsUnexpandedParameterPacks(D) &&
+        !(canOmitVariadicComma(D, getLangOpts()) && NextToken().is(tok::r_paren) &&
           D.getDeclSpec().getTypeSpecType() != TST_auto)) {
       SourceLocation EllipsisLoc = ConsumeToken();
       if (isPtrOperatorToken(Tok.getKind(), getLangOpts(), D.getContext())) {

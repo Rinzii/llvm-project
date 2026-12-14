@@ -1145,6 +1145,25 @@ UnsignedOrNone Sema::getNumArgumentsInExpansion(
 }
 
 bool Sema::containsUnexpandedParameterPacks(Declarator &D) {
+  const bool TemplateOnly = getLangOpts().CPlusPlus26 &&
+                            !getLangOpts().CPlusPlus29 && !D.hasName();
+  auto HasPack = [&](auto Node) {
+    if (!Node->containsUnexpandedParameterPack())
+      return false;
+
+    if (!TemplateOnly)
+      return true;
+
+    SmallVector<UnexpandedParameterPack, 2> Packs;
+    collectUnexpandedParameterPacks(Node, Packs);
+    return llvm::any_of(Packs, [](const UnexpandedParameterPack &Pack) {
+      if (auto *ND = dyn_cast<NamedDecl *>(Pack.first))
+        return ND->isTemplateParameterPack();
+
+      return isa<const TemplateTypeParmType *>(Pack.first);
+    });
+  };
+
   const DeclSpec &DS = D.getDeclSpec();
   switch (DS.getTypeSpecType()) {
   case TST_typename_pack_indexing:
@@ -1154,8 +1173,8 @@ bool Sema::containsUnexpandedParameterPacks(Declarator &D) {
 #define TRANSFORM_TYPE_TRAIT_DEF(_, Trait) case TST_##Trait:
 #include "clang/Basic/BuiltinTraits.inc"
   case TST_atomic: {
-    QualType T = DS.getRepAsType().get();
-    if (!T.isNull() && T->containsUnexpandedParameterPack())
+    QualType T = GetTypeFromParser(DS.getRepAsType());
+    if (!T.isNull() && HasPack(T))
       return true;
     break;
   }
@@ -1164,8 +1183,7 @@ bool Sema::containsUnexpandedParameterPacks(Declarator &D) {
   case TST_typeofExpr:
   case TST_decltype:
   case TST_bitint:
-    if (DS.getRepAsExpr() &&
-        DS.getRepAsExpr()->containsUnexpandedParameterPack())
+    if (DS.getRepAsExpr() && HasPack(DS.getRepAsExpr()))
       return true;
     break;
 
@@ -1222,8 +1240,7 @@ bool Sema::containsUnexpandedParameterPacks(Declarator &D) {
       break;
 
     case DeclaratorChunk::Array:
-      if (Chunk.Arr.NumElts &&
-          Chunk.Arr.NumElts->containsUnexpandedParameterPack())
+      if (Chunk.Arr.NumElts && HasPack(Chunk.Arr.NumElts))
         return true;
       break;
     case DeclaratorChunk::Function:
@@ -1231,36 +1248,38 @@ bool Sema::containsUnexpandedParameterPacks(Declarator &D) {
         ParmVarDecl *Param = cast<ParmVarDecl>(Chunk.Fun.Params[i].Param);
         QualType ParamTy = Param->getType();
         assert(!ParamTy.isNull() && "Couldn't parse type?");
-        if (ParamTy->containsUnexpandedParameterPack()) return true;
+        if (HasPack(ParamTy))
+          return true;
       }
 
       if (Chunk.Fun.getExceptionSpecType() == EST_Dynamic) {
         for (unsigned i = 0; i != Chunk.Fun.getNumExceptions(); ++i) {
-          if (Chunk.Fun.Exceptions[i]
-                  .Ty.get()
-                  ->containsUnexpandedParameterPack())
+          if (HasPack(GetTypeFromParser(Chunk.Fun.Exceptions[i].Ty)))
             return true;
         }
       } else if (isComputedNoexcept(Chunk.Fun.getExceptionSpecType()) &&
-                 Chunk.Fun.NoexceptExpr->containsUnexpandedParameterPack())
+                 HasPack(Chunk.Fun.NoexceptExpr))
         return true;
 
       if (Chunk.Fun.hasTrailingReturnType()) {
-        QualType T = Chunk.Fun.getTrailingReturnType().get();
-        if (!T.isNull() && T->containsUnexpandedParameterPack())
+        QualType T = GetTypeFromParser(Chunk.Fun.getTrailingReturnType());
+        if (!T.isNull() && HasPack(T))
           return true;
       }
       break;
 
-    case DeclaratorChunk::MemberPointer:
-      if (Chunk.Mem.Scope().getScopeRep().containsUnexpandedParameterPack())
+    case DeclaratorChunk::MemberPointer: {
+      NestedNameSpecifier Scope = Chunk.Mem.Scope().getScopeRep();
+      if (Scope.getKind() == NestedNameSpecifier::Kind::Type &&
+          HasPack(QualType{Scope.getAsType(), 0}))
         return true;
       break;
+    }
     }
   }
 
   if (Expr *TRC = D.getTrailingRequiresClause())
-    if (TRC->containsUnexpandedParameterPack())
+    if (HasPack(TRC))
       return true;
 
   return false;
